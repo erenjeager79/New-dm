@@ -1,0 +1,104 @@
+name: Flux Engine Android CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test, Lint & Build APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Resolve Gradle invocation
+        id: gradle_cmd
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run :engine unit & MockWebServer tests
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :engine:test --stacktrace
+
+      - name: Run Android lint (debug)
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:lintDebug --stacktrace
+
+      - name: Build Debug APK
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --stacktrace
+
+      - name: Build Optimized Benchmark APK (non-debuggable)
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleBenchmark --stacktrace
+
+      - name: Verify APK artifacts and compute SHA-256 checksums
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          BENCH_APK="app/build/outputs/apk/benchmark/app-benchmark.apk"
+
+          test -s "$DEBUG_APK"
+          test -s "$BENCH_APK"
+
+          cp "$DEBUG_APK" artifacts/flux-engine-debug.apk
+          cp "$BENCH_APK" artifacts/flux-engine-benchmark.apk
+
+          sha256sum artifacts/flux-engine-debug.apk artifacts/flux-engine-benchmark.apk | tee artifacts/SHA256SUMS.txt
+          ls -lh artifacts/
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-engine-debug-apk
+          path: |
+            artifacts/flux-engine-debug.apk
+            artifacts/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload Benchmark APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-engine-benchmark-apk
+          path: |
+            artifacts/flux-engine-benchmark.apk
+            artifacts/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-test-reports
+          path: engine/build/reports/tests/test/
+          retention-days: 14

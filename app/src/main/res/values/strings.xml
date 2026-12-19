@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flux Engine</string>
+    <string name="notification_channel_downloads">Active Downloads</string>
+    <string name="notification_channel_desc">Shows live progress and controls for running downloads</string>
+</resources>

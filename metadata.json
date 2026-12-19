@@ -1,0 +1,6 @@
+{
+  "name": "Flux Engine V5.0 GitHub Pack",
+  "description": "Production-structured Android download manager repository (:app, :engine, Gradle, GitHub Actions, and docs) ready to push to GitHub in native file formats.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
