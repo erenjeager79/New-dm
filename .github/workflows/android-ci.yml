@@ -114,4 +114,5 @@ jobs:
         with:
           name: engine-test-reports
           path: engine/build/reports/tests/test/
+          if-no-files-found: ignore
           retention-days: 14

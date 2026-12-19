@@ -37,9 +37,11 @@ class OkHttpTransport(
     private val client: OkHttpClient
 
     init {
+        val totalLimit = maxConcurrentRequests.coerceIn(4, 128)
+        val perHostLimit = maxRequestsPerHost.coerceIn(2, 32)
         val dispatcher = Dispatcher().apply {
-            maxRequests = maxConcurrentRequests.coerceIn(4, 128)
-            maxRequestsPerHost = maxRequestsPerHost.coerceIn(2, 32)
+            maxRequests = totalLimit
+            maxRequestsPerHost = perHostLimit
         }
         val builder = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
             .dispatcher(dispatcher)
