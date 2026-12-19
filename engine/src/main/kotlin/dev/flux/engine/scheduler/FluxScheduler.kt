@@ -325,26 +325,28 @@ class FluxScheduler(
         val workerScope = CoroutineScope(coroutineContext + supervisor)
         var nextWorkerId = 0
 
-        suspend fun claimNextSlice(workerId: Int): ByteRange? = stateMutex.withLock {
-            if (terminalError != null || fallbackReason != null) return null
-            pendingQueue.pollFirst()?.let { slice ->
-                activeSlices[workerId] = ActiveSlice(slice.startInclusive, slice.endExclusive)
-                return slice
+        suspend fun claimNextSlice(workerId: Int): ByteRange? {
+            return stateMutex.withLock {
+                if (terminalError != null || fallbackReason != null) return@withLock null
+                pendingQueue.pollFirst()?.let { slice ->
+                    activeSlices[workerId] = ActiveSlice(slice.startInclusive, slice.endExclusive)
+                    return@withLock slice
+                }
+                // Slow-tail optimization: split the largest remaining active slice in half
+                val largestEntry = activeSlices.entries
+                    .maxByOrNull { it.value.remainingBytes() }
+                    ?: return@withLock null
+                val slice = largestEntry.value
+                val remaining = slice.remainingBytes()
+                if (remaining >= minSplitSizeBytes * 2L) {
+                    val midpoint = slice.cursor + (remaining / 2L)
+                    val stolen = ByteRange(midpoint, slice.endExclusive)
+                    slice.endExclusive = midpoint
+                    activeSlices[workerId] = ActiveSlice(stolen.startInclusive, stolen.endExclusive)
+                    return@withLock stolen
+                }
+                null
             }
-            // Slow-tail optimization: split the largest remaining active slice in half
-            val largestEntry = activeSlices.entries
-                .maxByOrNull { it.value.remainingBytes() }
-                ?: return null
-            val slice = largestEntry.value
-            val remaining = slice.remainingBytes()
-            if (remaining >= minSplitSizeBytes * 2L) {
-                val midpoint = slice.cursor + (remaining / 2L)
-                val stolen = ByteRange(midpoint, slice.endExclusive)
-                slice.endExclusive = midpoint
-                activeSlices[workerId] = ActiveSlice(stolen.startInclusive, stolen.endExclusive)
-                return stolen
-            }
-            null
         }
 
         fun launchWorker() {
