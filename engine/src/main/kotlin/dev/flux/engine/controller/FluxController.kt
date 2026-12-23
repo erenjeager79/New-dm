@@ -76,6 +76,8 @@ class FluxController(
     private val benchmarksFlow = MutableStateFlow<List<BenchmarkRecord>>(emptyList())
     private val stateMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    // Session headers (Cookie, User-Agent, Referer) stay strictly in memory and are never persisted or exported.
+    private val ephemeralHeaders = ConcurrentHashMap<String, Map<String, String>>()
 
     @Volatile
     private var config: EngineConfig = EngineConfig()
@@ -124,16 +126,24 @@ class FluxController(
         rawUrl: String,
         expectedSha256: String? = null,
         adaptiveMode: AdaptiveMode = config.adaptiveMode,
-        startImmediately: Boolean = true
+        startImmediately: Boolean = true,
+        requestHeaders: Map<String, String> = emptyMap(),
+        suggestedFileName: String? = null
     ): DownloadTask {
         val validated = FluxResolve.validateUrl(rawUrl)
         val existingNames = tasksFlow.value.values.mapTo(mutableSetOf()) { it.fileName }
+        val fallbackName = suggestedFileName?.takeIf { it.isNotBlank() }
+            ?: FluxResolve.extractFileName(null, validated, null)
         val guessedName = FluxResolve.resolveConflict(
-            FluxResolve.sanitizeFileName(FluxResolve.extractFileName(null, validated, null)),
+            FluxResolve.sanitizeFileName(fallbackName),
             existingNames
         )
         val taskId = UUID.randomUUID().toString()
         val tempFile = File(tempDirectory, "$taskId.part")
+        val cleanHeaders = sanitizeRequestHeaders(requestHeaders)
+        if (cleanHeaders.isNotEmpty()) {
+            ephemeralHeaders[taskId] = cleanHeaders
+        }
         val initial = DownloadTask(
             id = taskId,
             url = validated,
@@ -246,6 +256,7 @@ class FluxController(
         }
         transport.cancelByTag("$taskId:$gen")
         activeJobs.remove(taskId)?.cancel()
+        ephemeralHeaders.remove(taskId)
         if (deletePartial && tempPath != null) {
             runCatching { File(tempPath).delete() }
         }
@@ -253,6 +264,7 @@ class FluxController(
 
     suspend fun removeRecord(taskId: String, deleteTempFile: Boolean = true) {
         cancel(taskId, deletePartial = deleteTempFile)
+        ephemeralHeaders.remove(taskId)
         stateMutex.withLock {
             tasksFlow.update { it - taskId }
             repository.delete(taskId)
@@ -299,7 +311,13 @@ class FluxController(
         try {
             transition(taskId, DownloadState.RESOLVING, generation)
             val existingNames = tasksFlow.value.values.filter { it.id != taskId }.mapTo(mutableSetOf()) { it.fileName }
-            val resolved = resolve.resolve(snapshot.url, existingFileNames = existingNames, tag = tag)
+            val taskHeaders = ephemeralHeaders[taskId].orEmpty()
+            val resolved = resolve.resolve(
+                rawUrl = snapshot.url,
+                headers = taskHeaders,
+                existingFileNames = existingNames,
+                tag = tag
+            )
             if (!isGenCurrent()) return
 
             if (resolved.isHtmlPage) {
@@ -354,7 +372,7 @@ class FluxController(
                     resource = resolved,
                     storage = storage,
                     existingCommitted = effectiveCommitted,
-                    headers = emptyMap(),
+                    headers = taskHeaders,
                     mode = snapshot.adaptiveMode,
                     learnedWorkers = learnedWorkers,
                     speedLimitBps = config.globalSpeedLimitBps,
@@ -451,6 +469,7 @@ class FluxController(
                     }
                     repository.saveBenchmark(record)
                     benchmarksFlow.update { (listOf(record) + it).take(50) }
+                    ephemeralHeaders.remove(taskId)
 
                     learn?.record(
                         TransferObservation(
@@ -553,5 +572,20 @@ class FluxController(
                 repository.upsert(updated)
             }
         }
+    }
+
+    private fun sanitizeRequestHeaders(raw: Map<String, String>): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val clean = LinkedHashMap<String, String>(raw.size)
+        raw.forEach { (key, value) ->
+            val cleanKey = key.trim()
+            val cleanVal = value.trim()
+            val validKey = cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' || it == ':' }
+            val validVal = cleanVal.isNotEmpty() && cleanVal.none { it == '\r' || it == '\n' }
+            if (validKey && validVal) {
+                clean[cleanKey] = cleanVal
+            }
+        }
+        return clean
     }
 }

@@ -23,3 +23,7 @@
 ## ADR-006: Manual Dependency Injection
 - **Decision**: Wire dependencies in `FluxApplication` without Hilt/Dagger.
 - **Rationale**: Keeps build fast, APK small, and avoids extra annotation-processing overhead.
+
+## ADR-007: Standalone 5-Tab Browser Prototype (`:browser-prototype`)
+- **Decision**: Build the minimalist 5-tab HTTPS-only WebView browser in a separate `:browser-prototype` application module (`dev.flux.browser`) wired directly to `:engine`'s `FluxController` via `BrowserDownloadBridge`, leaving `:app` untouched until validated. Pass `Cookie`, `User-Agent`, and `Referer` through an ephemeral in-memory map inside `FluxController` (never persisted to Room or diagnostic exports).
+- **Rationale**: Preserves `:app`'s no-bloat boundary during prototyping, tests real OkHttp parallel range downloads with session headers, and keeps future merge into `:app` behind a single adapter interface.

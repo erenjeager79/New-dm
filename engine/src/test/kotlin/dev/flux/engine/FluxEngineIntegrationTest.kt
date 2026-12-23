@@ -147,6 +147,101 @@ class FluxEngineIntegrationTest {
         assertTrue(publishedDir.listFiles().isNullOrEmpty())
     }
 
+    @Test
+    fun forwardedSessionHeadersReachProbeAndTransferRequests() = runBlocking {
+        val payload = "cookie-gated-payload".repeat(200).toByteArray()
+        val seenCookies = mutableListOf<String?>()
+        val seenUserAgents = mutableListOf<String?>()
+        val seenReferers = mutableListOf<String?>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seenCookies.add(request.getHeader("Cookie"))
+                seenUserAgents.add(request.getHeader("User-Agent"))
+                seenReferers.add(request.getHeader("Referer"))
+                if (request.getHeader("Cookie") != "sid=flux-proto") {
+                    return MockResponse().setResponseCode(403)
+                }
+                val rangeHeader = request.getHeader("Range")
+                if (rangeHeader != null) {
+                    val parsed = FluxResolve.parseContentRange(rangeHeader.replace("=", " ") + "/${payload.size}")
+                    if (parsed != null && parsed.startInclusive < payload.size) {
+                        val endExclusive = minOf(parsed.endExclusive, payload.size.toLong()).toInt()
+                        val slice = payload.copyOfRange(parsed.startInclusive.toInt(), endExclusive)
+                        return MockResponse()
+                            .setResponseCode(206)
+                            .setHeader("ETag", "\"cookie-v1\"")
+                            .setHeader("Content-Range", "bytes ${parsed.startInclusive}-${endExclusive - 1}/${payload.size}")
+                            .setHeader("Content-Length", slice.size)
+                            .setBody(Buffer().write(slice))
+                    }
+                }
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", payload.size)
+                    .setBody(Buffer().write(payload))
+            }
+        }
+
+        val publishedDir = tempFolder.newFolder("published_headers")
+        val controller = buildController(publishedDir)
+        val task = controller.enqueue(
+            rawUrl = server.url("/protected.bin").toString(),
+            adaptiveMode = AdaptiveMode.W2,
+            requestHeaders = mapOf(
+                "Cookie" to "sid=flux-proto",
+                "User-Agent" to "FluxBrowserProto/1.0",
+                "Referer" to "https://origin.example.org/files"
+            ),
+            suggestedFileName = "custom-name.bin"
+        )
+
+        val finalState = awaitTerminal(controller, task.id)
+        assertEquals(finalState.lastError, DownloadState.COMPLETED, finalState.state)
+        assertArrayEquals(payload, File(publishedDir, finalState.fileName).readBytes())
+        assertTrue(seenCookies.isNotEmpty() && seenCookies.all { it == "sid=flux-proto" })
+        assertTrue(seenUserAgents.all { it == "FluxBrowserProto/1.0" })
+        assertTrue(seenReferers.all { it == "https://origin.example.org/files" })
+    }
+
+    @Test
+    fun crossOriginRedirectStripsForwardedCookieHeader() = runBlocking {
+        val targetServer = MockWebServer()
+        targetServer.start()
+        try {
+            val payload = "redirected-bytes".repeat(100).toByteArray()
+            var targetCookie: String? = "UNSET"
+            targetServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    targetCookie = request.getHeader("Cookie")
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Length", payload.size)
+                        .setBody(Buffer().write(payload))
+                }
+            }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", targetServer.url("/cdn/file.bin").toString())
+            )
+
+            val publishedDir = tempFolder.newFolder("published_redirect_cookie")
+            val controller = buildController(publishedDir)
+            val task = controller.enqueue(
+                rawUrl = server.url("/start.bin").toString(),
+                adaptiveMode = AdaptiveMode.W1,
+                requestHeaders = mapOf("Cookie" to "secret=do-not-leak")
+            )
+
+            val finalState = awaitTerminal(controller, task.id)
+            assertEquals(finalState.lastError, DownloadState.COMPLETED, finalState.state)
+            assertEquals(null, targetCookie)
+        } finally {
+            targetServer.shutdown()
+        }
+    }
+
     private fun buildController(publishedDir: File): FluxController {
         val resolve = FluxResolve(transport)
         val scheduler = FluxScheduler(transport)

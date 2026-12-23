@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 rootProject.name = "FluxEngine"
 include(":engine")
 include(":app")
+include(":browser-prototype")

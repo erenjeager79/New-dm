@@ -65,11 +65,14 @@ jobs:
       - name: Run :engine unit & MockWebServer tests
         run: ${{ steps.gradle_cmd.outputs.cmd }} :engine:test --stacktrace
 
-      - name: Run Android lint (debug)
-        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:lintDebug --stacktrace
+      - name: Run :browser-prototype unit tests
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :browser-prototype:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --stacktrace
+      - name: Run Android lint (debug)
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:lintDebug :browser-prototype:lintDebug --stacktrace
+
+      - name: Build Debug APKs
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug :browser-prototype:assembleDebug --stacktrace
 
       - name: Build Optimized Benchmark APK (non-debuggable)
         run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleBenchmark --stacktrace
@@ -80,14 +83,17 @@ jobs:
           mkdir -p artifacts
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           BENCH_APK="app/build/outputs/apk/benchmark/app-benchmark.apk"
+          BROWSER_APK="browser-prototype/build/outputs/apk/debug/browser-prototype-debug.apk"
 
           test -s "$DEBUG_APK"
           test -s "$BENCH_APK"
+          test -s "$BROWSER_APK"
 
           cp "$DEBUG_APK" artifacts/flux-engine-debug.apk
           cp "$BENCH_APK" artifacts/flux-engine-benchmark.apk
+          cp "$BROWSER_APK" artifacts/flux-browser-prototype-debug.apk
 
-          sha256sum artifacts/flux-engine-debug.apk artifacts/flux-engine-benchmark.apk | tee artifacts/SHA256SUMS.txt
+          sha256sum artifacts/flux-engine-debug.apk artifacts/flux-engine-benchmark.apk artifacts/flux-browser-prototype-debug.apk | tee artifacts/SHA256SUMS.txt
           ls -lh artifacts/
 
       - name: Upload Debug APK
@@ -96,6 +102,15 @@ jobs:
           name: flux-engine-debug-apk
           path: |
             artifacts/flux-engine-debug.apk
+            artifacts/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload Browser Prototype Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-browser-prototype-debug-apk
+          path: |
+            artifacts/flux-browser-prototype-debug.apk
             artifacts/SHA256SUMS.txt
           retention-days: 30
 
@@ -112,7 +127,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engine-test-reports
-          path: engine/build/reports/tests/test/
+          name: unit-test-reports
+          path: |
+            engine/build/reports/tests/test/
+            browser-prototype/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
